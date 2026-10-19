@@ -29,6 +29,15 @@ implementation history live in [`docs/adr/`](./docs/adr/).
   deadline does not guarantee any single task fits, and total runtime and cost remain unbounded. (#26)
   (Design: [ADR-0010](./docs/adr/0010-configurable-subagent-run-deadline.md).)
 
+### Fixed
+
+- Two flows running at the same time in one repository no longer take over each other's ticket
+  branches. Previously both runs reused the branch names `ticket-01`, `ticket-02`, … and a merge in
+  one run could silently pull in the other run's commits; each run now names its ticket branches
+  under its own prefix. Runs started before this change and runs that do not set a prefix keep the
+  previous branch names, so nothing already in flight has to change.
+  (Design: [ADR-0011](./docs/adr/0011-run-scoped-ticket-branches.md).)
+
 ## [0.4.0] - 2026-10-08
 
 ### Changed

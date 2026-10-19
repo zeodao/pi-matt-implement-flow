@@ -54,6 +54,18 @@ append-only 的 JSONL 机器事实文件，一行一个结构化事件；每行�
 恢复动作，不静默隐藏差异、不绕过明确校验。实际合并尚待集成验证时可派发集成 fixer，
 仍须验证成功后才记 merge 并完成票，不能提前记成功来让对账变绿。
 
+### 分支前缀（branch prefix）与 run 级分支命名
+
+一次 run 的票分支命名空间：票分支默认是裸 `ticket-NN`，传了 init 旗标 `--branch-prefix <p>`
+后变成 `<p>/ticket-NN`，从而让同一仓库里并行跑多个 run 时各自的票分支物理上不再同名
+（`git worktree` 只隔离工作区，`refs/heads` 由同一 common dir 的所有 worktree 共享）。
+前缀是**单个 ref 路径段**（字母数字开头，其后仅字母数字与 `. _ -`，不含 `/`），在 init 时
+确定并记入事件流，由对账与台账再生从事件流读取；**推荐取值是该 run 的 runtime 目录名
+（runtime slug）**，天然一 run 一值。未传旗标时行为与旧版逐字节一致，历史账本与在飞旧 run
+续跑零变化。与 tracker 的「票号」是两回事：票号标识工单（`01` / `1042`），前缀只标识本 run
+的 ref 命名空间；**merge 提交信息里的令牌仍是裸 `ticket-NN`**，前缀只加在 ref 上
+（ADR-0011）。
+
 ### 流程形态（flow shape）
 
 一次 run 的流程开关组合：是否逐票评审、并发 coder 数。来源是 settings 顶层自定义节
