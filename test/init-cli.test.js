@@ -319,3 +319,78 @@ test('in-flight resume + ticket-set boundary：init 之后 ledger 的既有面�
   const check = f.run(['check', '--runtime-dir', f.runtime]);
   assert.equal(check.status, 0, check.stdout);
 });
+
+// ====================================================================
+// 票 01：--branch-prefix —— run 级票分支前缀（ref 命名空间隔离）
+// ====================================================================
+
+const fullInitArgs = (f) => [
+  '--branch', 'feat/demo', '--branch-base', 'main', '--baseline-sha', f.baseline(),
+  '--spec', '.scratch/demo/spec.md', '--test-command', 'npm test',
+];
+
+test('init --branch-prefix <p>：落 branchPrefix 载荷，台账分支列体现带前缀的票分支', (t) => {
+  const f = makeFixture(t);
+  f.git('checkout -q -b feat/demo');
+  const r = initRun(f, [...fullInitArgs(f), '--branch-prefix', 'eval-client-envelope']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const events = fs.readFileSync(path.join(f.runtime, 'events.jsonl'), 'utf8')
+    .split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  assert.equal(events[0].payload.branchPrefix, 'eval-client-envelope');
+
+  // 派发 + 结算（锚定）后建带前缀的票分支：台账分支列显示真实 ref 名
+  const add = (args) => f.run(['add', ...args, '--runtime-dir', f.runtime]);
+  assert.equal(add(['dispatch', '--ticket', '01', '--key', 't-01', '--run-id', 'aaaaaaaa']).status, 0);
+  const sha = sh(f.dir, 'git commit -q --allow-empty -m work && git rev-parse HEAD');
+  f.git('branch eval-client-envelope/ticket-01 ' + sha);
+  const settled = add(['settled', '--ticket', '01', '--round', '1', '--head-sha', sha]);
+  assert.equal(settled.status, 0, settled.stdout);
+
+  const ledgerMd = fs.readFileSync(path.join(f.runtime, 'ledger.md'), 'utf8');
+  assert.match(ledgerMd, /eval-client-envelope\/ticket-01/);
+  assert.doesNotMatch(ledgerMd, /\| ticket-01 \|/, '带前缀时不再显示裸 ticket-01');
+});
+
+test('init --branch-prefix 非法形态（含 / 或 ..）：拒绝、退出码 1、不落账', (t) => {
+  for (const bad of ['eval/client', 'a..b', '-x', 'a b']) {
+    const f = makeFixture(t);
+    f.git('checkout -q -b feat/demo');
+    const r = initRun(f, [...fullInitArgs(f), '--branch-prefix', bad]);
+    assert.equal(r.status, 1, `${bad} 应被拒：${r.stdout}`);
+    assert.match(r.stdout, /branchPrefix/);
+    assert.ok(!fs.existsSync(path.join(f.runtime, 'events.jsonl')), '拒绝时零半成品');
+  }
+});
+
+test('init 省略 --branch-prefix：事件无该键，台账仍是裸 ticket-NN（逐字节不变的默认）', (t) => {
+  const f = makeFixture(t);
+  f.git('checkout -q -b feat/demo');
+  assert.equal(initRun(f, fullInitArgs(f)).status, 0);
+  const events = fs.readFileSync(path.join(f.runtime, 'events.jsonl'), 'utf8')
+    .split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  assert.equal(Object.hasOwn(events[0].payload, 'branchPrefix'), false);
+
+  const add = (args) => f.run(['add', ...args, '--runtime-dir', f.runtime]);
+  assert.equal(add(['dispatch', '--ticket', '01', '--key', 't-01', '--run-id', 'aaaaaaaa']).status, 0);
+  const sha = sh(f.dir, 'git commit -q --allow-empty -m work && git rev-parse HEAD');
+  f.git('branch ticket-01 ' + sha);
+  assert.equal(add(['settled', '--ticket', '01', '--round', '1', '--head-sha', sha]).status, 0);
+  const ledgerMd = fs.readFileSync(path.join(f.runtime, 'ledger.md'), 'utf8');
+  assert.match(ledgerMd, /\| ticket-01 \|/);
+});
+
+test('init --help：用法行列出 [--branch-prefix <p>] 并说明并发 run 的推荐值', (t) => {
+  const f = makeFixture(t);
+  const help = f.run(['--help']);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /\[--branch-prefix <p>\]/);
+  assert.match(help.stdout, /并行/);
+});
+
+test('init --branch-prefix 未知旗标拒绝面零回归：其他未知旗标仍被拒', (t) => {
+  const f = makeFixture(t);
+  f.git('checkout -q -b feat/demo');
+  const r = initRun(f, [...fullInitArgs(f), '--branch-prefx', 'typo']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /未知旗标 --branch-prefx/);
+});

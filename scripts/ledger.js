@@ -40,7 +40,7 @@ const USAGE = `pi-matt-implement-flow ledger — 机械台账（真相层 / 事�
 用法:
   node ledger.js init --runtime-dir <dir> --branch <branch> --branch-base <base> --baseline-sha <sha>
                --spec <spec 文件路径> --test-command <cmd> [--reviewer on|off]
-               [--max-concurrent N] [--tickets 01,02,1042]
+               [--max-concurrent N] [--tickets 01,02,1042] [--branch-prefix <p>]
   node ledger.js add <type> --runtime-dir <dir> [--flag value ...]
   node ledger.js build --runtime-dir <dir>
   node ledger.js check --runtime-dir <dir>
@@ -53,6 +53,9 @@ init（run 初始化，票 04——契约驱动）:
   # local / github / gitlab 三种」并列出支持面——两者都是显式停下，不猜测不降级。
   # --tracker 旗标已废除（配置单源是 setup 产物，不再重复声明）。
   # 流程形态快照 --reviewer/--max-concurrent 与票集边界 --tickets 冻结后按其校验。
+  # --branch-prefix <p> 给本 run 的票分支加前缀（refs/heads/<p>/ticket-NN）：同一仓库并行
+  # 跑多个 run 时必传唯一前缀（推荐取该 run 的 runtime 目录 slug），否则不同 run 的
+  # ticket-NN 会互相覆盖。省略 = 无前缀，票分支仍是裸 ticket-NN（历史账本零变化）。
   # --max-fix-rounds 已退役：修复次数不再限制未封账 run；历史预算仅保留为无效记录。
 
 事件类型与参数集 (add):
@@ -369,7 +372,7 @@ function atomicWrite(filePath, content) {
 // 识别先于一切写入（零半成品）：缺 setup 产物 → 指引运行 /setup-matt-pocock-skills；
 // 范本认不出 → 「仅支持三种」，都停下不猜测不降级；词表违约指到文件+行+列+期望。
 const INIT_REQUIRED = ['branch', 'branchBase', 'baselineSha', 'spec', 'testCommand'];
-const INIT_OPTIONAL = ['reviewer', 'maxConcurrent', 'tickets'];
+const INIT_OPTIONAL = ['reviewer', 'maxConcurrent', 'tickets', 'branchPrefix'];
 
 
 // setup 产物 → tracker（契约驱动）：判型输入是 repo 内的两份上游文档。

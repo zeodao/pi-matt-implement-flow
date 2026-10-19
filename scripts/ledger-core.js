@@ -23,9 +23,10 @@
 
 // schema 是纯模块（不碰 IO）：refSeq 的数值形态与票号清单旗标的集合形态共用它的单一转换点，
 // 避免 core 里再写一份
-const { refSeqNumber, ticketSetList } = require('./ledger-schema');
+const { normalizeBranchPrefix, refSeqNumber, ticketSetList } = require('./ledger-schema');
 
-const TICKET_BRANCH = (num) => `ticket-${num}`;
+const TICKET_BRANCH = (num, prefix = '') =>
+  prefix ? `${prefix}/ticket-${num}` : `ticket-${num}`;
 const short = (sha) => (sha ? String(sha).slice(0, 7) : 'unknown');
 // 平台 runId（UUID）短码：8 位，与审计工具的报告渲染同约定
 const shortRunId = (id) => (id ? String(id).slice(0, 8) : 'unknown');
@@ -85,6 +86,16 @@ function flowShape(events) {
     reviewer: p.reviewer === undefined ? true : p.reviewer === 'on',
     maxConcurrent: p.maxConcurrent === undefined ? 3 : Number(p.maxConcurrent),
   };
+}
+
+// 本 run 的票分支前缀（init 的 branchPrefix，票 01）：run 级 ref 命名空间隔离——同仓库并行
+// 的多个 run 各自落在 refs/heads/<prefix>/ticket-NN，不再互相覆盖。init 无该键 / 无 init /
+// 历史账本 → ''，票分支仍是裸 ticket-NN（逐字节不变的默认形态）。形态档经 schema 的单一
+// 转换点归一，兼住手改事件流后的坏值（按「无前缀」处理，不凭空造 ref）。
+function branchPrefixOf(events) {
+  const p = events.find((e) => e.type === 'init')?.payload ?? {};
+  if (p.branchPrefix === undefined) return '';
+  return normalizeBranchPrefix(p.branchPrefix) ?? '';
 }
 
 // 本 run 冻结的票集边界（init 票号清单，票 04）。展开经 schema 的单一转换点（兼容手改
@@ -345,6 +356,7 @@ function reconcile({ events, truth }) {
   const warnings = [...(truth.ticketsWarning ? [truth.ticketsWarning] : [])];
   const sealed = events.some((e) => e.type === 'close');
   const idx = indexByTicket(events);
+  const branchPrefix = branchPrefixOf(events);
 
   // 1) 事件流完整性：单调序号从 1 连续；时间戳不回拨
   events.forEach((e, i) => {
@@ -402,7 +414,7 @@ function reconcile({ events, truth }) {
       const escalated = t.escalates.length > 0;
       // 分支期望自锚定（settled）起成立：仅派发未结算的票，分支尚未由编排器建立，不核验
       const anchored = t.settles.length > 0;
-      const bname = TICKET_BRANCH(num);
+      const bname = TICKET_BRANCH(num, branchPrefix);
       if (!merged && !escalated && anchored && !truth.branchExists(bname)) {
         diffs.push(`票 ${num} 未合并但分支 ${bname} 不存在`);
       }
@@ -498,6 +510,7 @@ function prState({ events, truth }) {
 
 function deriveRows({ events, truth, degraded }) {
   const idx = indexByTicket(events);
+  const branchPrefix = branchPrefixOf(events);
   const nums = new Map(truth.tickets.map((t) => [t.num, t]));
   for (const num of idx.keys()) if (!nums.has(num)) nums.set(num, null);
   const rows = [];
@@ -536,7 +549,7 @@ function deriveRows({ events, truth, degraded }) {
       }
     }
 
-    const bname = TICKET_BRANCH(num);
+    const bname = TICKET_BRANCH(num, branchPrefix);
     let branch;
     if (degraded) branch = truth.branchExists(bname) ? bname : '—';
     else if (touched || t.merges.length) {
@@ -715,6 +728,7 @@ function renderLedger({ slug, events, truth, recon, degraded }) {
 
 module.exports = {
   TICKET_BRANCH,
+  branchPrefixOf,
   closeBlockers,
   countTickets,
   finalEvidenceWarnings,
