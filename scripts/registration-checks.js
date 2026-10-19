@@ -321,6 +321,7 @@ module.exports = {
   checkWorkflowScriptDelivery,
   checkDispatchScriptFiles,
   checkPartialDeliveryContinuation,
+  checkTicketBranchPrefix,
 };
 
 // —— 票 02 断锚：typed gate 派发形态（8 条）。检查器吃 SKILL.md / agents/coder.md
@@ -670,7 +671,10 @@ function checkNoReportBans(skillText, coderAgentText) {
 // resume 上被平台拒收，兜底 fresh coder 也**不**挂 gate（gate 归一化出 verified 并恢复
 // 报告义务，正是本 bug 的死因）。两处判定都只剩编排者手跑的机械报告门禁（断锚 3）。
 const FIX_ACCEPTANCE_REASON_ANCHOR = "this round's verdict is the hand-run gate";
-const FIX_FALLBACK_SHAPE = 'worktree: true, baseRef: "refs/heads/ticket-<NN>", acceptance: false';
+// 票 02：兜底 fresh coder 的 baseRef 带 run 前缀占位（ref 命名空间隔离，ADR-0011）；
+// acceptance: false 与「no gate」两句断言与票 01 前完全一致——只换 ref 名，不动修复轮判定。
+const FIX_FALLBACK_SHAPE =
+  'worktree: true, baseRef: "refs/heads/<prefix>/ticket-<NN>", acceptance: false';
 
 function checkFixLoopAcceptanceDisabled(skillText) {
   const section = sectionBetween(skillText, '### Fix loop', '### Merge');
@@ -903,4 +907,47 @@ function checkDispatchScriptFiles(skillText) {
     ['a new file', '/wf/'],
     (anchor) => `SKILL.md is missing the dispatch-script file discipline anchor: ${anchor} (write each dispatch script to a new file under .pi/matt-implement/<slug>/wf/, then call it by path)`,
   );
+}
+
+// —— 票 02 断锚：run 级票分支前缀（ADR-0011）必须贯穿 SKILL.md，不得只改一半。
+// 缺陷面是「同一仓库并行 run 互相覆盖 refs/heads/ticket-NN」（会静默错并他人提交），
+// 所以自检抓两类漂移：
+//   1) Round 0 的 init 行丢 `--branch-prefix`——前缀无从落到事件流，下游永远读不到；
+//   2) 任何票分支引用退回裸 `refs/heads/ticket-`——半改的编排器会在带前缀的 run 里
+//      锚错分支（写点建带前缀分支、对账按裸名核验，或反之），对账立刻漂移。
+// 反例保留：merge 提交信息的令牌必须是裸 `ticket-NN`（ledger 靠它交叉核对），
+// 因此该处出现裸名是**正确**的，本检查只针对 ref 位置。
+const BRANCH_PREFIX_INIT_FLAG = '--branch-prefix';
+const TICKET_BRANCH_PLACEHOLDER = '<prefix>/ticket-<NN>';
+
+function checkTicketBranchPrefix(skillText) {
+  const problems = [];
+  // 1) init 行（Round 0）必须带 --branch-prefix
+  const round0 = sectionBetween(skillText, '### Round 0', '### Each round');
+  if (round0 === null) {
+    problems.push('SKILL.md is missing the "### Round 0" section');
+  } else {
+    const initLine = round0.split('\n').find((l) => l.includes('record `init`'));
+    if (!initLine) {
+      problems.push('SKILL.md Round 0 carries no `init` recording line');
+    } else if (!initLine.includes(BRANCH_PREFIX_INIT_FLAG)) {
+      problems.push(
+        `SKILL.md Round 0 init line lost \`${BRANCH_PREFIX_INIT_FLAG} <prefix>\` — without it no run can namespace its ticket branches, and concurrent runs in one repo overwrite each other's refs/heads/ticket-NN`
+      );
+    }
+  }
+  // 2) 裸 refs/heads/ticket- 引用一律视为漏改（merge 令牌是裸名，不在 ref 位置）
+  const bareRefs = [...skillText.matchAll(/refs\/heads\/(?!<prefix>\/)ticket-/g)];
+  if (bareRefs.length) {
+    problems.push(
+      `SKILL.md carries ${bareRefs.length} bare \`refs/heads/ticket-\` reference(s) — ticket branches must read \`refs/heads/${TICKET_BRANCH_PLACEHOLDER}\` (a half-updated orchestrator anchors or reconciles the wrong ref)`
+    );
+  }
+  // 3) 占位形态必须在场（锚定 / 对账 / 清理至少各一处）
+  if (!skillText.includes(TICKET_BRANCH_PLACEHOLDER)) {
+    problems.push(
+      `SKILL.md never mentions the prefixed ticket-branch form \`${TICKET_BRANCH_PLACEHOLDER}\` — the run cannot anchor, bundle, or clean up a namespaced branch`
+    );
+  }
+  return problems;
 }

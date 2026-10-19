@@ -62,7 +62,8 @@ test('all fresh top-level workflow templates send the latest A → B value to th
   assert.equal(fresh.length, 4, 'ticket coder/reviewer, integration fixer, final fixer');
   // These two documented dispatch shapes have no fenced template of their own.
   const final = skill.match(/dispatch `pi-matt-implement-flow\.final-reviewer` with `([^`]+)`, `(timeoutMs: RUN_TIMEOUT_MS)`/);
-  const fallback = skill.match(/dispatched as `(worktree: true, baseRef: "refs\/heads\/ticket-<NN>", acceptance: false, timeoutMs: RUN_TIMEOUT_MS)`/);
+  // 票 02 / ADR-0011：兜底 ref 带 run 前缀占位（ref 命名空间隔离），timeout 形态不变。
+  const fallback = skill.match(/dispatched as `(worktree: true, baseRef: "refs\/heads\/<prefix>\/ticket-<NN>", acceptance: false, timeoutMs: RUN_TIMEOUT_MS)`/);
   assert.ok(final && fallback, 'final reviewer and integrity fallback must remain testable dispatch shapes');
   const shapes = [
     ...fresh,
