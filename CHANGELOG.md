@@ -12,6 +12,12 @@ implementation history live in [`docs/adr/`](./docs/adr/).
 
 ### Fixed
 
+- Reconciliation (`check`) stays green for a run whose feature directory holds out-of-set ticket
+  files: a ticket file that already existed at the run's baseline, or that appeared only after the
+  run ended, is reported as a warning instead of a drift diff. Files that appeared *during* the
+  run still count as drift ("mid-run ticket injection"), and an active run stays fail-closed.
+  Unrecorded-merge scanning likewise stops at the run's own window — the last fact recorded
+  before `close` — so a late seal cannot pull a later run's merges into this run's ledger.
 - Sealing (`close`) no longer fails on tickets outside the run's frozen ticket set. A feature
   directory may hold a sibling run's delivered tickets or an out-of-set ticket (e.g. a deferred
   `needs-triage` one); requiring a `merge` event for those could never be satisfied, because the

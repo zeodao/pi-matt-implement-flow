@@ -107,6 +107,17 @@ function frozenTicketSet(events) {
   return p.tickets === undefined ? null : ticketSetList(p.tickets);
 }
 
+// 本 run 的观察窗口上界：已封账 → 封账事件写入时的 HEAD（此后落地的合并/新票属后续 run）；
+// 未封账 → 当前 HEAD（进行中的 run 必须能看见「刚合并但还没入账」的提交）。无 head 可用 → null。
+function runEndSha(events, head) {
+  const closeIdx = events.map((e) => e.type).lastIndexOf('close');
+  if (closeIdx < 0) return head ?? null;
+  // 取封账前最后一条带 head 的事实：补封账（远晚于收工）不得把此后其它 run 的工作算进本窗口；
+  // 收工后若有合并漏记，仍由点 3「票 resolved 但账上无 merge」兜住。
+  for (let i = closeIdx - 1; i >= 0; i--) if (events[i].head) return events[i].head;
+  return events[closeIdx].head ?? head ?? null;
+}
+
 // 最新终审裁决（run 级事实）：多轮终审一律以最新为准，头部 final: 行与封账门共用同一判定
 const latestFinal = (events) => events.filter((e) => e.type === 'final').at(-1) ?? null;
 
@@ -379,6 +390,8 @@ function reconcile({ events, truth }) {
 
   const trackerOk = !truth.ticketsWarning;
   const files = new Map(truth.tickets.map((t) => [t.num, t]));
+  // 票集边界（票 04）：点 3 与点 7 共用。init 冻结了票号清单 → 只有边界内的票属本 run 的证据面。
+  const frozen = frozenTicketSet(events);
 
   // 2) 票文件缺失（仅在 tracker 枚举成功时才可判定）
   if (trackerOk) {
@@ -388,7 +401,10 @@ function reconcile({ events, truth }) {
   }
 
   // 3) 票文件 Status vs 账（含零事件票：任务票被手工 resolved 而账上无迹，同样算漂移）
+  // 票集边界（票 04）：边界外的票不属本 run 的证据面——它们没在本 run 事件流里出现是正常的
+  // （兄弟 run 交付 / 本票集外），拿它们报「账实差异」只会把读者引向不存在的缺口。
   for (const [num, file] of files) {
+    if (frozen && !frozen.includes(num)) continue;
     const t = idx.get(num);
     if (t?.merges.length && file.status !== 'resolved') {
       diffs.push(`票 ${num} 文件 Status 为 ${file.status}，账上已有 merge（应 resolved）`);
@@ -445,10 +461,14 @@ function reconcile({ events, truth }) {
     }
   }
 
-  // 7) 票集边界（票 04）：init 冻结了票号清单后，事件流与票枚举里出现的边界外票都是
-  // 中途偷加票。写点已执法（gateAdd），此处兼住手改事件流与 tracker 侧新增；
+  // 7) 票集边界（票 04）：init 冻结了票号清单后，事件流里出现边界外票 = 手改事件流（写点 gateAdd 会拒），
+  // 属机器可证矛盾 → 账实差异。票文件项按「基线提交里是否已存在该文件」二分：
+  //   - 基线里就有 → 兄弟 run 交的票 / 本票集外的票（同一 feature 目录并行 run 的常态）→ 警告；
+  //     拿它判红会让这类 run 的 check 永远非零，把读者引向不存在的缺口。
+  //   - 基线里没有 → 中途偷加票 → 账实差异（原有保障不变）。
+  //   判定不可得（无 fileAtSha 钩子 / 无 filePath / 无 baselineSha）→ 保守按差异处理（fail-closed）。
   // 无冻结边界的旧账零行为变化。票文件项仅在枚举可用时判（同点 2 的口径）。
-  const frozen = frozenTicketSet(events);
+  // frozen 已在点 3 声明（同一函数作用域）。
   if (frozen) {
     for (const num of idx.keys()) {
       if (!frozen.includes(num)) {
@@ -456,9 +476,30 @@ function reconcile({ events, truth }) {
       }
     }
     if (trackerOk) {
+      const baselineSha = events.find((e) => e.type === 'init')?.payload?.baselineSha;
+      const endSha = runEndSha(events, truth.head);
+      const at = (sha, file) =>
+        file.filePath && typeof truth.fileAtSha === 'function' ? truth.fileAtSha(sha, file.filePath) : null;
       for (const [num, file] of files) {
-        if (!frozen.includes(num)) {
-          diffs.push(`票文件 ${file.file}（票 ${num}）在 init 冻结的票集边界外（${frozen.join(',')}）——中途偷加票`);
+        if (frozen.includes(num)) continue;
+        const atBaseline = at(baselineSha, file);
+        const atEnd = at(endSha, file);
+        if (atBaseline) {
+          warnings.push(
+            `票文件 ${file.file}（票 ${num}）在本 run 基线提交里就已存在，不在冻结边界内（${frozen.join(',')}）——` +
+              '兄弟 run 交付 / 本票集外票，本 run 不接管（不阻塞）'
+          );
+        } else if (sealed && atEnd === false) {
+          // 已封账且该文件在封账时点不存在 → 后续 run 的产物，不拿后账算前账
+          warnings.push(
+            `票文件 ${file.file}（票 ${num}）不在冻结边界内（${frozen.join(',')}），且在本 run 封账之后才出现——` +
+              '后续 run 的票，本 run 不接管（不阻塞）'
+          );
+        } else {
+          // 未封账的 run 里，任何「基线没有、却躺在 issues 目录里」的边界外票都按偷加票处理（fail-closed）
+          diffs.push(
+            `票文件 ${file.file}（票 ${num}）在 init 冻结的票集边界外（${frozen.join(',')}）——中途偷加票`
+          );
         }
       }
     }
@@ -746,4 +787,5 @@ module.exports = {
   latestFinal,
   reconcile,
   renderLedger,
+  runEndSha,
 };

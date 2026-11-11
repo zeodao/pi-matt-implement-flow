@@ -576,3 +576,94 @@ test('封账门吃票集边界：无 --tickets（旧账）时全量校验不退�
   const blockers = core.closeBlockers({ events, truth });
   assert.deepEqual(blockers.map((b) => b.num), ['01', '03'], '未冻结边界的旧账口径零变化');
 });
+
+test('对账 3)/7)：冻结边界外的票按「基线前既有 / 窗口内新增 / 窗口后才出现」三分', (t) => {
+  // 与封账门同一原则：本 run 的票集边界之外，票状态不是本 run 的证据面。
+  // 票文件则按 run 的观察窗口（init.baselineSha → 封账时点 head）二分，保住「中途偷加票」原保障。
+  const core = require('../scripts/ledger-core');
+  const events = [
+    { seq: 1, type: 'init', payload: { tickets: '05', baselineSha: 'base' } },
+    { seq: 2, type: 'merge', payload: { ticket: '05', headSha: 'a'.repeat(40), mergeSha: 'b'.repeat(40) } },
+  ];
+  const rel = (n) => `.scratch/f/issues/${n}-x.md`;
+  const fileAt = (map) => (sha, path) => map[`${sha}:${path}`] === true;
+  const truthFor = (tickets, map) => ({
+    tickets,
+    head: 'head',
+    mergesWithTokens: null,
+    branchExists: () => false,
+    fileAtSha: fileAt(map),
+  });
+
+  // A) 兄弟 run 交付 / 本票集外：基线里就有 → 状态不产生差异，票文件降为警告
+  const legit = core.reconcile({
+    events,
+    truth: truthFor(
+      [
+        { num: '01', file: '01-x.md', filePath: rel('01'), status: 'resolved', type: 'task' },
+        { num: '03', file: '03-x.md', filePath: rel('03'), status: 'needs-triage', type: 'task' },
+        { num: '05', file: '05-x.md', filePath: rel('05'), status: 'resolved', type: 'task' },
+      ],
+      { [`base:${rel('01')}`]: true, [`base:${rel('03')}`]: true, [`base:${rel('05')}`]: true, [`head:${rel('01')}`]: true, [`head:${rel('03')}`]: true }
+    ),
+  });
+  assert.deepEqual(legit.diffs, [], '边界外票状态不产生差异');
+  assert.ok(legit.warnings.some((w) => /基线提交里就已存在/.test(w)), '基线前既有的边界外票 → 警告');
+
+  // B) 中途偷加票：基线没有、窗口内出现 → 账实差异（原保障不变）
+  const sneaked = core.reconcile({
+    events,
+    truth: truthFor(
+      [{ num: '06', file: '06-x.md', filePath: rel('06'), status: 'ready-for-agent', type: 'task' }],
+      { [`head:${rel('06')}`]: true }
+    ),
+  });
+  assert.ok(sneaked.diffs.some((d) => /中途偷加票/.test(d)), '窗口内新增的边界外票照旧判红');
+
+  // C) 后续 run 的票：窗口之后才出现 → 警告（不拿后账算前账）
+  const sealedEvents = [...events, { seq: 3, type: 'close', payload: { outcome: 'completed' } }];
+  const later = core.reconcile({
+    events: sealedEvents,
+    truth: truthFor(
+      [
+        { num: '05', file: '05-x.md', filePath: rel('05'), status: 'resolved', type: 'task' },
+        { num: '07', file: '07-x.md', filePath: rel('07'), status: 'ready-for-agent', type: 'task' },
+      ],
+      { [`base:${rel('05')}`]: true, [`head:${rel('05')}`]: true }
+    ),
+  });
+  assert.deepEqual(later.diffs, [], '窗口之后才出现的票不阻塞历史 run');
+  assert.ok(later.warnings.some((w) => /封账之后才出现/.test(w)), '窗口后出现的票 → 警告');
+
+  // D) 边界内「resolved 但账上无 merge」仍是真漂移
+  const drifted = core.reconcile({
+    events: [{ seq: 1, type: 'init', payload: { tickets: '05', baselineSha: 'base' } }],
+    truth: truthFor([{ num: '05', file: '05-x.md', filePath: rel('05'), status: 'resolved', type: 'task' }], {}),
+  });
+  assert.equal(drifted.diffs.length, 1);
+  assert.match(drifted.diffs[0], /票 05 文件 Status 为 resolved/);
+
+  // E) 无 --tickets 的旧账：口径零变化
+  const legacy = core.reconcile({
+    events: [{ seq: 1, type: 'init', payload: {} }],
+    truth: truthFor([{ num: '01', file: '01-x.md', filePath: rel('01'), status: 'resolved', type: 'task' }], {}),
+  });
+  assert.equal(legacy.diffs.length, 1, '未冻结边界的旧账照旧报漂移');
+});
+
+test('观察窗口上界：已封账用封账事件写入时的 HEAD，未封账用当前 HEAD', (t) => {
+  const core = require('../scripts/ledger-core');
+  const closed = [
+    { seq: 1, type: 'init', head: 'base', payload: {} },
+    { seq: 2, type: 'final', head: 'last-fact-sha', payload: {} },
+    { seq: 3, type: 'close', head: 'seal-sha', payload: { outcome: 'completed' } },
+  ];
+  assert.equal(core.runEndSha(closed, 'current-head'), 'last-fact-sha', '补封账不得把封账前最后事实之后的工作算进窗口');
+  const noFacts = [
+    { seq: 1, type: 'init', payload: {} },
+    { seq: 2, type: 'close', head: 'seal-sha', payload: { outcome: 'completed' } },
+  ];
+  assert.equal(core.runEndSha(noFacts, 'current-head'), 'seal-sha', '封账前无带 head 的事实时回落封账 HEAD');
+  assert.equal(core.runEndSha([{ seq: 1, type: 'init', payload: {} }], 'current-head'), 'current-head', '未封账看当前 HEAD');
+  assert.equal(core.runEndSha([], null), null);
+});

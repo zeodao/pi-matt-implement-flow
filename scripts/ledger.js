@@ -221,6 +221,8 @@ function collectTruth({ runtimeDir, events, contract }) {
     isAncestor: (a, b) => !!a && !!b && gitOk(['merge-base', '--is-ancestor', a, b]),
     commitMessage: (sha) => (sha ? git(['log', '-1', '--format=%B', sha]) : null),
     fileExists: (p) => !!repoRoot && fs.existsSync(path.resolve(repoRoot, p)),
+    // 某提交里是否已存在该路径（仓库相对）：对账用它区分「run 基线前既有的边界外票」与「中途偷加票」
+    fileAtSha: (sha, rel) => !!sha && !!rel && gitOk(['cat-file', '-e', `${sha}:${rel}`]),
     mergesWithTokens: null,
     remoteUrl: git(['remote', 'get-url', 'origin']),
     tickets: [],
@@ -232,7 +234,9 @@ function collectTruth({ runtimeDir, events, contract }) {
   // 无 init 基线 → null（降级）
   const init = events.find((e) => e.type === 'init');
   if (init?.payload?.baselineSha && head) {
-    const out = git(['log', `${init.payload.baselineSha}..HEAD`, '--merges', '--format=%H%x09%s']) ?? '';
+    // 已封账 → 扫到封账时点（后续 run 的合并不属本 run）；未封账 → 扫到 HEAD（含刚合并未入账的）
+    const endSha = core.runEndSha(events, head) ?? head;
+    const out = git(['log', `${init.payload.baselineSha}..${endSha}`, '--merges', '--format=%H%x09%s']) ?? '';
     truth.mergesWithTokens = out
       .split('\n')
       .filter(Boolean)
@@ -306,8 +310,11 @@ function collectTruth({ runtimeDir, events, contract }) {
       const m = /^(\d+)/.exec(name);
       if (!m) continue;
       const num = schema.normalizeTicket(m[1]);
-      const parsed = parseTicketFile(fs.readFileSync(path.join(issuesDir, name), 'utf8'), { contract });
-      truth.tickets.push({ num, file: name, ...parsed });
+      const abs = path.join(issuesDir, name);
+      const parsed = parseTicketFile(fs.readFileSync(abs, 'utf8'), { contract });
+      // filePath（仓库相对）供对账判断「该文件在本 run 基线提交里是否已存在」
+      const filePath = repoRoot ? path.relative(repoRoot, abs) : null;
+      truth.tickets.push({ num, file: name, filePath, ...parsed });
     }
     // 票号数值排序（ADR-0004）：混位数下文件名字典序会乱（'1042-…' 排在 '02-…' 前面），
     // 真相层枚举统一按数值序供给下游（票表、对账差异、封账阻塞清单）。
