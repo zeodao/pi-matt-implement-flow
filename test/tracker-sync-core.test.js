@@ -529,3 +529,50 @@ test('拒绝面：缺 spec 母票 / 票号非法', (t) => {
   assert.throws(() => sync.transcribeSpec({ issue: null, source: 'https://x' }), /spec/);
   assert.throws(() => sync.transcribeTicket(issue({ number: 'abc' })), /票号/);
 });
+
+test('封账门吃票集边界：冻结边界外的票不阻塞封账（兄弟 run 交的票 / 本票集外的票）', (t) => {
+  // 现场：一个 feature 目录里躺着 01/02/03 的票文件，本 run 以 --tickets 05 冻结边界。
+  // 01/02 由兄弟 run 交付（本 run 事件流机制上不可能有它们的 merge），03 是 needs-triage
+  // 的本票集外票——拿它们要求闭环与「gateAdd 拒绝派发边界外票」直接矛盾，封账将永远不可能。
+  const core = require('../scripts/ledger-core');
+  const events = [
+    { seq: 1, type: 'init', payload: { tickets: '05' } },
+    { seq: 2, type: 'merge', payload: { ticket: '05', headSha: 'a'.repeat(40), mergeSha: 'b'.repeat(40) } },
+  ];
+  const truth = {
+    tickets: [
+      { num: '01', file: '01-x.md', status: 'resolved', type: 'task' },
+      { num: '02', file: '02-x.md', status: 'resolved', type: 'task' },
+      { num: '03', file: '03-x.md', status: 'needs-triage', type: 'task' },
+      { num: '05', file: '05-x.md', status: 'resolved', type: 'task' },
+    ],
+  };
+  assert.deepEqual(core.closeBlockers({ events, truth }), [], '边界外的票不阻塞封账');
+});
+
+test('封账门吃票集边界：冻结边界内的票仍必须闭环——边界不是封账豁免', (t) => {
+  const core = require('../scripts/ledger-core');
+  const events = [{ seq: 1, type: 'init', payload: { tickets: '05' } }];
+  const truth = {
+    tickets: [
+      { num: '05', file: '05-x.md', status: 'resolved', type: 'task' },
+      { num: '06', file: '06-x.md', status: 'ready-for-agent', type: 'task' },
+    ],
+  };
+  const blockers = core.closeBlockers({ events, truth });
+  assert.equal(blockers.length, 1, '边界内未闭环的票照旧阻塞');
+  assert.equal(blockers[0].num, '05');
+});
+
+test('封账门吃票集边界：无 --tickets（旧账）时全量校验不退化', (t) => {
+  const core = require('../scripts/ledger-core');
+  const events = [{ seq: 1, type: 'init', payload: {} }];
+  const truth = {
+    tickets: [
+      { num: '01', file: '01-x.md', status: 'resolved', type: 'task' },
+      { num: '03', file: '03-x.md', status: 'needs-triage', type: 'task' },
+    ],
+  };
+  const blockers = core.closeBlockers({ events, truth });
+  assert.deepEqual(blockers.map((b) => b.num), ['01', '03'], '未冻结边界的旧账口径零变化');
+});

@@ -10,6 +10,14 @@ implementation history live in [`docs/adr/`](./docs/adr/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Sealing (`close`) no longer fails on tickets outside the run's frozen ticket set. A feature
+  directory may hold a sibling run's delivered tickets or an out-of-set ticket (e.g. a deferred
+  `needs-triage` one); requiring a `merge` event for those could never be satisfied, because the
+  same frozen boundary refuses to dispatch them. `closeBlockers` now checks only tickets inside
+  `--tickets`; runs without a frozen set keep the previous all-tickets behaviour.
+
 ### Changed
 
 - Subagent runs get a 4-hour run deadline by default instead of 1 hour (`coder`, `reviewer`, and

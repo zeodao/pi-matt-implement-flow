@@ -2,7 +2,9 @@
 
 // 台账核心判定（纯逻辑，真相层 IO 由 CLI 注入为 truth 对象）：
 //   - gateAdd     add 写点的三档校验：拒绝（schema/枚举/状态机/确定矛盾）→ 警告（此刻尚不可核实）→ 矛盾拒绝
-//   - closeBlockers 正常封账资格：每票须有 merge 事件，或属非任务票（spec 母票 / resolved 研究票）
+//   - closeBlockers 正常封账资格：票集边界内的每票须有 merge 事件，或属非任务票（spec 母票 / resolved 研究票）；
+//                    init 冻结了 --tickets 时，边界外的票不属本 run 交付义务（兄弟 run 交的票、本票集外的票）
+//                    冻结边界与「gateAdd 拒派边界外票」必须一致，否则封账永不可能
 //   - finalEvidenceWarnings 终审平台证据的 best-effort 核验（仅 check 使用，警告级、不影响退出码）
 //   - reconcile   账实差异核验（check 子命令与 build 的对账结论段共用同一判定）
 //   - renderLedger 四段台账再生：头部 / 表格 / 时间线 / 对账结论（临时文件+原子替换由 CLI 负责）
@@ -110,15 +112,20 @@ const latestFinal = (events) => events.filter((e) => e.type === 'final').at(-1) 
 
 // ------------------------------------------------------------------
 // 封账资格：非任务票排除（spec 母票 / resolved 研究票 / wontfix）
+// 票集边界（票 04）：init 冻结了 --tickets 时只校验边界内的票——边界外的票在本 run 事件流里
+// 机制上不可能有 merge（gateAdd 拒绝派发边界外票），拿它们要求闭环会让封账永远不可能。
+// 无冻结边界（旧账 / 未传 --tickets）时口径不变：全量校验。
 // ------------------------------------------------------------------
 
 function closeBlockers({ events, truth }) {
   const idx = indexByTicket(events);
+  const frozen = frozenTicketSet(events);
   const blockers = [];
   const seen = new Set();
   const consider = (num, file) => {
     if (seen.has(num)) return;
     seen.add(num);
+    if (frozen && !frozen.includes(num)) return; // 边界外：不是本 run 的交付义务
     if (file) {
       if (file.type === 'spec') return; // spec 母票（永不派发），任意状态不阻塞
       if (file.status === 'wontfix') return;
