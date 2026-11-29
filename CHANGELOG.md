@@ -10,6 +10,8 @@ implementation history live in [`docs/adr/`](./docs/adr/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Fixed
 
 - Reconciliation (`check`) stays green for a run whose feature directory holds out-of-set ticket
@@ -239,7 +241,8 @@ Initial public release.
   (spec / ticket / coder / worktree / review).
 - Package and repo descriptions now state the relationship to Matt Pocock's `/implement`.
 
-[Unreleased]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/toomanyopenfiles/pi-matt-implement-flow/compare/v0.2.0...v0.3.0
