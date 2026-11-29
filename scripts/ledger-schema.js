@@ -29,6 +29,7 @@ const FLAG_TO_KEY = {
   'merge-sha': 'mergeSha',
   branch: 'branch',
   'branch-base': 'branchBase',
+  'branch-prefix': 'branchPrefix',
   'baseline-sha': 'baselineSha',
   spec: 'spec',
   'test-command': 'testCommand',
@@ -73,7 +74,9 @@ const EVENT_TYPES = {
     // maxFixRounds 仅保留历史载荷兼容，不再生效；新 init CLI 拒绝此退役旗标。
     // 可选票集边界（票 04）：init 票号清单——三层兜底的兜底层，init 时冻结 run 的票集边界
     // （此后边界外的票号记账被拒，中途偷加票被拒）。省略 = 无冻结边界（旧形态零变化）。
-    optional: ['reviewer', 'maxFixRounds', 'maxConcurrent', 'tickets'],
+    // branchPrefix（票 01）：run 级票分支前缀（单个 ref 路径段），省略 = 无前缀，票分支
+    // 仍是裸 ticket-NN（历史账本与在飞旧 run 续跑零变化）。
+    optional: ['reviewer', 'maxFixRounds', 'maxConcurrent', 'tickets', 'branchPrefix'],
   },
   dispatch: { required: ['ticket', 'key', 'runId'], optional: ['worktree', 'note'] },
   settled: { required: ['ticket', 'round', 'headSha'], optional: ['worktree', 'gate', 'note'] },
@@ -117,6 +120,18 @@ function ticketSetList(value) {
     seen.add(n);
   }
   return [...seen].sort((a, b) => Number(a) - Number(b));
+}
+
+// 票分支前缀（branchPrefix）的形态档单一转换点：单个 ref 路径段——字母数字开头，其后允许
+// 字母数字与 . _ -；不含 /（否则不再是「一段」）、不含空格、不含 ..（git ref 非法序列）、
+// 不以非字母数字开头（拒绝 -x / .x）。合法返回原串，非法返回 null（调用方按「旗标不可用」
+// 处理）。写入（init 载荷校验）与读取（branchPrefixOf）共用本函数，两侧得到同一形态。
+function normalizeBranchPrefix(value) {
+  if (value == null) return null;
+  const s = String(value);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s)) return null;
+  if (s.includes('..')) return null;
+  return s;
 }
 
 // refSeq（anomaly 的补正链指针，票 03）的数值形态：旗标值按原文入账（字符串，与 round 同惯例），
@@ -267,6 +282,18 @@ function validateInitPayload(rawPayload = {}) {
       errors.push(`${key} 必须是 git SHA（7-40 位十六进制），得到：${payload[key]}`);
     }
   }
+  // 票分支前缀（票 01）：形态档——单个 ref 路径段；非法形态拒绝并给原因。
+  if ('branchPrefix' in payload) {
+    const prefix = normalizeBranchPrefix(payload.branchPrefix);
+    if (!prefix) {
+      errors.push(
+        'branchPrefix 必须是单个 ref 路径段（字母数字开头，其后仅字母数字与 . _ -，' +
+          `不含 / 与 ..），得到：${payload.branchPrefix}`
+      );
+    } else {
+      payload.branchPrefix = prefix;
+    }
+  }
   return { payload, errors };
 }
 
@@ -276,6 +303,7 @@ module.exports = {
   ENUMS,
   FLAG_TO_KEY,
   KEY_TO_FLAG,
+  normalizeBranchPrefix,
   normalizeTicket,
   validateInitPayload,
   refSeqNumber,

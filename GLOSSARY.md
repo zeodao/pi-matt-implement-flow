@@ -100,6 +100,10 @@ _Avoid_：保证排他的并发锁。
 **认领（claim a ticket）**：
 在本地工单或 tracker 快照中将单张票标为在途的进度信号，不是 spec 占坑，也不是远端锁。
 
+**分支前缀（branch prefix）**：
+一次编排运行给票分支加的 ref 命名空间：票分支默认是裸 `ticket-NN`，init 时传 `--branch-prefix <p>` 后变成 `<p>/ticket-NN`，让同一仓库里并行的多个运行不共享同名分支（worktree 只隔离工作区，`refs/heads` 由同一 common dir 的所有 worktree 共享）。前缀是单个 ref 路径段，在 init 时确定并记入事件流，推荐取值是该运行的 runtime 目录名。它标识 ref 命名空间，不是票号；merge 提交信息里的令牌仍是裸 `ticket-NN`（ADR-0011）。
+_Avoid_：与票号（ticket number）混称。
+
 ## 评审输入与报告
 
 **传输件（transfer artifact）**：

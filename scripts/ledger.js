@@ -40,7 +40,7 @@ const USAGE = `pi-matt-implement-flow ledger — 机械台账（真相层 / 事�
 用法:
   node ledger.js init --runtime-dir <dir> --branch <branch> --branch-base <base> --baseline-sha <sha>
                --spec <spec 文件路径> --test-command <cmd> [--reviewer on|off]
-               [--max-concurrent N] [--tickets 01,02,1042]
+               [--max-concurrent N] [--tickets 01,02,1042] [--branch-prefix <p>]
   node ledger.js add <type> --runtime-dir <dir> [--flag value ...]
   node ledger.js build --runtime-dir <dir>
   node ledger.js check --runtime-dir <dir>
@@ -53,6 +53,9 @@ init（run 初始化，票 04——契约驱动）:
   # local / github / gitlab 三种」并列出支持面——两者都是显式停下，不猜测不降级。
   # --tracker 旗标已废除（配置单源是 setup 产物，不再重复声明）。
   # 流程形态快照 --reviewer/--max-concurrent 与票集边界 --tickets 冻结后按其校验。
+  # --branch-prefix <p> 给本 run 的票分支加前缀（refs/heads/<p>/ticket-NN）：同一仓库并行
+  # 跑多个 run 时必传唯一前缀（推荐取该 run 的 runtime 目录 slug），否则不同 run 的
+  # ticket-NN 会互相覆盖。省略 = 无前缀，票分支仍是裸 ticket-NN（历史账本零变化）。
   # --max-fix-rounds 已退役：修复次数不再限制未封账 run；历史预算仅保留为无效记录。
 
 事件类型与参数集 (add):
@@ -218,6 +221,8 @@ function collectTruth({ runtimeDir, events, contract }) {
     isAncestor: (a, b) => !!a && !!b && gitOk(['merge-base', '--is-ancestor', a, b]),
     commitMessage: (sha) => (sha ? git(['log', '-1', '--format=%B', sha]) : null),
     fileExists: (p) => !!repoRoot && fs.existsSync(path.resolve(repoRoot, p)),
+    // 某提交里是否已存在该路径（仓库相对）：对账用它区分「run 基线前既有的边界外票」与「中途偷加票」
+    fileAtSha: (sha, rel) => !!sha && !!rel && gitOk(['cat-file', '-e', `${sha}:${rel}`]),
     mergesWithTokens: null,
     remoteUrl: git(['remote', 'get-url', 'origin']),
     tickets: [],
@@ -229,7 +234,9 @@ function collectTruth({ runtimeDir, events, contract }) {
   // 无 init 基线 → null（降级）
   const init = events.find((e) => e.type === 'init');
   if (init?.payload?.baselineSha && head) {
-    const out = git(['log', `${init.payload.baselineSha}..HEAD`, '--merges', '--format=%H%x09%s']) ?? '';
+    // 已封账 → 扫到封账时点（后续 run 的合并不属本 run）；未封账 → 扫到 HEAD（含刚合并未入账的）
+    const endSha = core.runEndSha(events, head) ?? head;
+    const out = git(['log', `${init.payload.baselineSha}..${endSha}`, '--merges', '--format=%H%x09%s']) ?? '';
     truth.mergesWithTokens = out
       .split('\n')
       .filter(Boolean)
@@ -303,8 +310,11 @@ function collectTruth({ runtimeDir, events, contract }) {
       const m = /^(\d+)/.exec(name);
       if (!m) continue;
       const num = schema.normalizeTicket(m[1]);
-      const parsed = parseTicketFile(fs.readFileSync(path.join(issuesDir, name), 'utf8'), { contract });
-      truth.tickets.push({ num, file: name, ...parsed });
+      const abs = path.join(issuesDir, name);
+      const parsed = parseTicketFile(fs.readFileSync(abs, 'utf8'), { contract });
+      // filePath（仓库相对）供对账判断「该文件在本 run 基线提交里是否已存在」
+      const filePath = repoRoot ? path.relative(repoRoot, abs) : null;
+      truth.tickets.push({ num, file: name, filePath, ...parsed });
     }
     // 票号数值排序（ADR-0004）：混位数下文件名字典序会乱（'1042-…' 排在 '02-…' 前面），
     // 真相层枚举统一按数值序供给下游（票表、对账差异、封账阻塞清单）。
@@ -369,7 +379,7 @@ function atomicWrite(filePath, content) {
 // 识别先于一切写入（零半成品）：缺 setup 产物 → 指引运行 /setup-matt-pocock-skills；
 // 范本认不出 → 「仅支持三种」，都停下不猜测不降级；词表违约指到文件+行+列+期望。
 const INIT_REQUIRED = ['branch', 'branchBase', 'baselineSha', 'spec', 'testCommand'];
-const INIT_OPTIONAL = ['reviewer', 'maxConcurrent', 'tickets'];
+const INIT_OPTIONAL = ['reviewer', 'maxConcurrent', 'tickets', 'branchPrefix'];
 
 
 // setup 产物 → tracker（契约驱动）：判型输入是 repo 内的两份上游文档。

@@ -2008,3 +2008,60 @@ test('#14 未入账合并恢复：集成红→证据/build/check 非零→验证
   assert.match(readLedger(f), /^state: running/m);
   assert.match(fs.readFileSync(path.join(f.dir, '.scratch/demo/issues/02-x.md'), 'utf8'), /Status:\*\* ready-for-agent/);
 });
+
+// ====================================================================
+// 票 01：run 级票分支前缀 —— check 按 <prefix>/ticket-NN 判分支存在性
+// ====================================================================
+
+test('check（带 branchPrefix）：按 <prefix>/ticket-NN 判存在性——缺失报差异、存在则账实一致', (t) => {
+  const f = makeFixture(t);
+  initRun(f, { 'branch-prefix': 'run-a' });
+  addAll(f, 'dispatch', { ticket: '01', key: 't-01', 'run-id': 'aaaaaaaa' });
+  const sha = step(f, 'work');
+  // 只建裸 ticket-01：带前缀的 run 不该认它（这正是并发互踩的防线）
+  f.git(`branch ticket-01 ${sha}`);
+  addAll(f, 'settled', { ticket: '01', round: '1', 'head-sha': sha });
+
+  const bare = ledger(['check', '--runtime-dir', f.runtime], { cwd: f.dir });
+  assert.equal(bare.status, 1, '裸 ticket-01 不算本 run 的票分支');
+  assert.match(bare.stdout, /票 01 未合并但分支 run-a\/ticket-01 不存在/);
+
+  f.git(`branch run-a/ticket-01 ${sha}`);
+  f.git('branch -D ticket-01');
+  const ok = ledger(['check', '--runtime-dir', f.runtime], { cwd: f.dir });
+  assert.equal(ok.status, 0, `带前缀分支存在时应账实一致：${ok.stdout}`);
+});
+
+test('check（带 branchPrefix）：已合并但带前缀分支仍存在 → 差异（应清理）', (t) => {
+  const f = makeFixture(t);
+  initRun(f, { 'branch-prefix': 'run-a' });
+  addAll(f, 'dispatch', { ticket: '01', key: 't-01', 'run-id': 'aaaaaaaa' });
+  // 票分支上的真实提交（不在 feat/demo 上，否则 --no-ff 合并退化为 up-to-date）
+  f.git('checkout -q -b run-a/ticket-01 feat/demo');
+  const sha = step(f, 'work');
+  f.git('checkout -q feat/demo');
+  addAll(f, 'settled', { ticket: '01', round: '1', 'head-sha': sha });
+  f.git('merge --no-ff -q -m "Merge ticket-01: done" run-a/ticket-01');
+  const merge = f.git('rev-parse HEAD');
+  assert.equal(addAll(f, 'verdict', { ticket: '01', round: '1', verdict: 'approved' }).status, 0);
+  writeTicketFile(f.dir, '01', '自检基线', { status: 'resolved' });
+  const merged = addAll(f, 'merge', { ticket: '01', 'head-sha': sha, 'merge-sha': merge });
+  assert.equal(merged.status, 0, merged.stdout);
+
+  const still = ledger(['check', '--runtime-dir', f.runtime], { cwd: f.dir });
+  assert.equal(still.status, 1);
+  assert.match(still.stdout, /票 01 已合并但分支 run-a\/ticket-01 仍存在（应清理）/);
+
+  f.git('branch -D run-a/ticket-01');
+  assert.equal(ledger(['check', '--runtime-dir', f.runtime], { cwd: f.dir }).status, 0);
+});
+
+test('check（无 branchPrefix）：仍按裸 ticket-NN 判存在性（历史账本零变化）', (t) => {
+  const f = makeFixture(t);
+  initRun(f);
+  addAll(f, 'dispatch', { ticket: '01', key: 't-01', 'run-id': 'aaaaaaaa' });
+  const sha = step(f, 'work');
+  f.git(`branch ticket-01 ${sha}`);
+  addAll(f, 'settled', { ticket: '01', round: '1', 'head-sha': sha });
+  assert.equal(ledger(['check', '--runtime-dir', f.runtime], { cwd: f.dir }).status, 0);
+});

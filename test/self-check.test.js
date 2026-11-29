@@ -46,6 +46,7 @@ const {
   checkWorkflowScriptDelivery,
   checkDispatchScriptFiles,
   checkPartialDeliveryContinuation,
+  checkTicketBranchPrefix,
 } = require('../scripts/registration-checks.js');
 
 function readAgentFrontmatter() {
@@ -930,3 +931,45 @@ test('breakage simulation: a dropped brief template is flagged (issue #7 模板�
 });
 
 // --- 环境诊断（git 版本 < 2.41 的 patch 捕获降级警告）属于票 03，不在此套件内。 ---
+
+// --- 票 02 回归护栏：run 级票分支前缀（ADR-0011）贯穿 SKILL.md，不得只改一半 ---
+
+test('anchor-10: SKILL.md namespaces ticket branches by run prefix and keeps the merge token bare', () => {
+  assert.deepEqual(checkTicketBranchPrefix(skillText), []);
+  // merge 提交信息的令牌仍是裸 ticket-NN（ledger 靠它交叉核对），不得被前缀污染
+  assert.match(skillText, /Merge ticket-<NN>: <title>" <prefix>\/ticket-<NN>/);
+  assert.doesNotMatch(skillText, /Merge <prefix>\/ticket-<NN>/);
+});
+
+test('breakage simulation: an init line without --branch-prefix is flagged (anchor-10)', () => {
+  const noFlag =
+    '### Round 0\n1. Read the spec, then record `init`（记账）— `--branch --branch-base` — as the first event.\n' +
+    'Every ticket branch is `<prefix>/ticket-<NN>`.\n' +
+    '### Each round\n';
+  const problems = checkTicketBranchPrefix(noFlag);
+  assert.ok(
+    problems.some((p) => p.includes('--branch-prefix')),
+    `expected the missing init flag to be flagged, got: ${JSON.stringify(problems)}`
+  );
+});
+
+test('breakage simulation: a half-updated orchestrator still reading bare refs/heads/ticket- is flagged (anchor-10)', () => {
+  const halfUpdated =
+    '### Round 0\n1. Read the spec, then record `init` — `--branch-prefix <prefix>` — as the first event.\n' +
+    'Anchor with `git branch <prefix>/ticket-<NN> <headSha>`.\n' +
+    'Bundle with `git diff <base>...refs/heads/ticket-<NN>`.\n' +
+    '### Each round\n';
+  const problems = checkTicketBranchPrefix(halfUpdated);
+  assert.ok(
+    problems.some((p) => p.includes('bare `refs/heads/ticket-`')),
+    `expected the bare ref to be flagged, got: ${JSON.stringify(problems)}`
+  );
+});
+
+test('breakage simulation: losing the prefixed branch form entirely is flagged (anchor-10)', () => {
+  const noPlaceholder =
+    '### Round 0\n1. Read the spec, then record `init` — `--branch-prefix <prefix>` — as the first event.\n' +
+    '### Each round\n';
+  const problems = checkTicketBranchPrefix(noPlaceholder);
+  assert.ok(problems.some((p) => p.includes('<prefix>/ticket-<NN>')));
+});

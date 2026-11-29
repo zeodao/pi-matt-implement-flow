@@ -2,7 +2,9 @@
 
 // 台账核心判定（纯逻辑，真相层 IO 由 CLI 注入为 truth 对象）：
 //   - gateAdd     add 写点的三档校验：拒绝（schema/枚举/状态机/确定矛盾）→ 警告（此刻尚不可核实）→ 矛盾拒绝
-//   - closeBlockers 正常封账资格：每票须有 merge 事件，或属非任务票（spec 母票 / resolved 研究票）
+//   - closeBlockers 正常封账资格：票集边界内的每票须有 merge 事件，或属非任务票（spec 母票 / resolved 研究票）；
+//                    init 冻结了 --tickets 时，边界外的票不属本 run 交付义务（兄弟 run 交的票、本票集外的票）
+//                    冻结边界与「gateAdd 拒派边界外票」必须一致，否则封账永不可能
 //   - finalEvidenceWarnings 终审平台证据的 best-effort 核验（仅 check 使用，警告级、不影响退出码）
 //   - reconcile   账实差异核验（check 子命令与 build 的对账结论段共用同一判定）
 //   - renderLedger 四段台账再生：头部 / 表格 / 时间线 / 对账结论（临时文件+原子替换由 CLI 负责）
@@ -23,9 +25,10 @@
 
 // schema 是纯模块（不碰 IO）：refSeq 的数值形态与票号清单旗标的集合形态共用它的单一转换点，
 // 避免 core 里再写一份
-const { refSeqNumber, ticketSetList } = require('./ledger-schema');
+const { normalizeBranchPrefix, refSeqNumber, ticketSetList } = require('./ledger-schema');
 
-const TICKET_BRANCH = (num) => `ticket-${num}`;
+const TICKET_BRANCH = (num, prefix = '') =>
+  prefix ? `${prefix}/ticket-${num}` : `ticket-${num}`;
 const short = (sha) => (sha ? String(sha).slice(0, 7) : 'unknown');
 // 平台 runId（UUID）短码：8 位，与审计工具的报告渲染同约定
 const shortRunId = (id) => (id ? String(id).slice(0, 8) : 'unknown');
@@ -87,6 +90,16 @@ function flowShape(events) {
   };
 }
 
+// 本 run 的票分支前缀（init 的 branchPrefix，票 01）：run 级 ref 命名空间隔离——同仓库并行
+// 的多个 run 各自落在 refs/heads/<prefix>/ticket-NN，不再互相覆盖。init 无该键 / 无 init /
+// 历史账本 → ''，票分支仍是裸 ticket-NN（逐字节不变的默认形态）。形态档经 schema 的单一
+// 转换点归一，兼住手改事件流后的坏值（按「无前缀」处理，不凭空造 ref）。
+function branchPrefixOf(events) {
+  const p = events.find((e) => e.type === 'init')?.payload ?? {};
+  if (p.branchPrefix === undefined) return '';
+  return normalizeBranchPrefix(p.branchPrefix) ?? '';
+}
+
 // 本 run 冻结的票集边界（init 票号清单，票 04）。展开经 schema 的单一转换点（兼容手改
 // 事件流后的未归一形态）；init 无旗标 → null = 无冻结边界（旧形态，不执法）。
 function frozenTicketSet(events) {
@@ -94,20 +107,36 @@ function frozenTicketSet(events) {
   return p.tickets === undefined ? null : ticketSetList(p.tickets);
 }
 
+// 本 run 的观察窗口上界：已封账 → 封账事件写入时的 HEAD（此后落地的合并/新票属后续 run）；
+// 未封账 → 当前 HEAD（进行中的 run 必须能看见「刚合并但还没入账」的提交）。无 head 可用 → null。
+function runEndSha(events, head) {
+  const closeIdx = events.map((e) => e.type).lastIndexOf('close');
+  if (closeIdx < 0) return head ?? null;
+  // 取封账前最后一条带 head 的事实：补封账（远晚于收工）不得把此后其它 run 的工作算进本窗口；
+  // 收工后若有合并漏记，仍由点 3「票 resolved 但账上无 merge」兜住。
+  for (let i = closeIdx - 1; i >= 0; i--) if (events[i].head) return events[i].head;
+  return events[closeIdx].head ?? head ?? null;
+}
+
 // 最新终审裁决（run 级事实）：多轮终审一律以最新为准，头部 final: 行与封账门共用同一判定
 const latestFinal = (events) => events.filter((e) => e.type === 'final').at(-1) ?? null;
 
 // ------------------------------------------------------------------
 // 封账资格：非任务票排除（spec 母票 / resolved 研究票 / wontfix）
+// 票集边界（票 04）：init 冻结了 --tickets 时只校验边界内的票——边界外的票在本 run 事件流里
+// 机制上不可能有 merge（gateAdd 拒绝派发边界外票），拿它们要求闭环会让封账永远不可能。
+// 无冻结边界（旧账 / 未传 --tickets）时口径不变：全量校验。
 // ------------------------------------------------------------------
 
 function closeBlockers({ events, truth }) {
   const idx = indexByTicket(events);
+  const frozen = frozenTicketSet(events);
   const blockers = [];
   const seen = new Set();
   const consider = (num, file) => {
     if (seen.has(num)) return;
     seen.add(num);
+    if (frozen && !frozen.includes(num)) return; // 边界外：不是本 run 的交付义务
     if (file) {
       if (file.type === 'spec') return; // spec 母票（永不派发），任意状态不阻塞
       if (file.status === 'wontfix') return;
@@ -345,6 +374,7 @@ function reconcile({ events, truth }) {
   const warnings = [...(truth.ticketsWarning ? [truth.ticketsWarning] : [])];
   const sealed = events.some((e) => e.type === 'close');
   const idx = indexByTicket(events);
+  const branchPrefix = branchPrefixOf(events);
 
   // 1) 事件流完整性：单调序号从 1 连续；时间戳不回拨
   events.forEach((e, i) => {
@@ -360,6 +390,8 @@ function reconcile({ events, truth }) {
 
   const trackerOk = !truth.ticketsWarning;
   const files = new Map(truth.tickets.map((t) => [t.num, t]));
+  // 票集边界（票 04）：点 3 与点 7 共用。init 冻结了票号清单 → 只有边界内的票属本 run 的证据面。
+  const frozen = frozenTicketSet(events);
 
   // 2) 票文件缺失（仅在 tracker 枚举成功时才可判定）
   if (trackerOk) {
@@ -369,7 +401,10 @@ function reconcile({ events, truth }) {
   }
 
   // 3) 票文件 Status vs 账（含零事件票：任务票被手工 resolved 而账上无迹，同样算漂移）
+  // 票集边界（票 04）：边界外的票不属本 run 的证据面——它们没在本 run 事件流里出现是正常的
+  // （兄弟 run 交付 / 本票集外），拿它们报「账实差异」只会把读者引向不存在的缺口。
   for (const [num, file] of files) {
+    if (frozen && !frozen.includes(num)) continue;
     const t = idx.get(num);
     if (t?.merges.length && file.status !== 'resolved') {
       diffs.push(`票 ${num} 文件 Status 为 ${file.status}，账上已有 merge（应 resolved）`);
@@ -402,7 +437,7 @@ function reconcile({ events, truth }) {
       const escalated = t.escalates.length > 0;
       // 分支期望自锚定（settled）起成立：仅派发未结算的票，分支尚未由编排器建立，不核验
       const anchored = t.settles.length > 0;
-      const bname = TICKET_BRANCH(num);
+      const bname = TICKET_BRANCH(num, branchPrefix);
       if (!merged && !escalated && anchored && !truth.branchExists(bname)) {
         diffs.push(`票 ${num} 未合并但分支 ${bname} 不存在`);
       }
@@ -426,10 +461,14 @@ function reconcile({ events, truth }) {
     }
   }
 
-  // 7) 票集边界（票 04）：init 冻结了票号清单后，事件流与票枚举里出现的边界外票都是
-  // 中途偷加票。写点已执法（gateAdd），此处兼住手改事件流与 tracker 侧新增；
+  // 7) 票集边界（票 04）：init 冻结了票号清单后，事件流里出现边界外票 = 手改事件流（写点 gateAdd 会拒），
+  // 属机器可证矛盾 → 账实差异。票文件项按「基线提交里是否已存在该文件」二分：
+  //   - 基线里就有 → 兄弟 run 交的票 / 本票集外的票（同一 feature 目录并行 run 的常态）→ 警告；
+  //     拿它判红会让这类 run 的 check 永远非零，把读者引向不存在的缺口。
+  //   - 基线里没有 → 中途偷加票 → 账实差异（原有保障不变）。
+  //   判定不可得（无 fileAtSha 钩子 / 无 filePath / 无 baselineSha）→ 保守按差异处理（fail-closed）。
   // 无冻结边界的旧账零行为变化。票文件项仅在枚举可用时判（同点 2 的口径）。
-  const frozen = frozenTicketSet(events);
+  // frozen 已在点 3 声明（同一函数作用域）。
   if (frozen) {
     for (const num of idx.keys()) {
       if (!frozen.includes(num)) {
@@ -437,9 +476,30 @@ function reconcile({ events, truth }) {
       }
     }
     if (trackerOk) {
+      const baselineSha = events.find((e) => e.type === 'init')?.payload?.baselineSha;
+      const endSha = runEndSha(events, truth.head);
+      const at = (sha, file) =>
+        file.filePath && typeof truth.fileAtSha === 'function' ? truth.fileAtSha(sha, file.filePath) : null;
       for (const [num, file] of files) {
-        if (!frozen.includes(num)) {
-          diffs.push(`票文件 ${file.file}（票 ${num}）在 init 冻结的票集边界外（${frozen.join(',')}）——中途偷加票`);
+        if (frozen.includes(num)) continue;
+        const atBaseline = at(baselineSha, file);
+        const atEnd = at(endSha, file);
+        if (atBaseline) {
+          warnings.push(
+            `票文件 ${file.file}（票 ${num}）在本 run 基线提交里就已存在，不在冻结边界内（${frozen.join(',')}）——` +
+              '兄弟 run 交付 / 本票集外票，本 run 不接管（不阻塞）'
+          );
+        } else if (sealed && atEnd === false) {
+          // 已封账且该文件在封账时点不存在 → 后续 run 的产物，不拿后账算前账
+          warnings.push(
+            `票文件 ${file.file}（票 ${num}）不在冻结边界内（${frozen.join(',')}），且在本 run 封账之后才出现——` +
+              '后续 run 的票，本 run 不接管（不阻塞）'
+          );
+        } else {
+          // 未封账的 run 里，任何「基线没有、却躺在 issues 目录里」的边界外票都按偷加票处理（fail-closed）
+          diffs.push(
+            `票文件 ${file.file}（票 ${num}）在 init 冻结的票集边界外（${frozen.join(',')}）——中途偷加票`
+          );
         }
       }
     }
@@ -498,6 +558,7 @@ function prState({ events, truth }) {
 
 function deriveRows({ events, truth, degraded }) {
   const idx = indexByTicket(events);
+  const branchPrefix = branchPrefixOf(events);
   const nums = new Map(truth.tickets.map((t) => [t.num, t]));
   for (const num of idx.keys()) if (!nums.has(num)) nums.set(num, null);
   const rows = [];
@@ -536,7 +597,7 @@ function deriveRows({ events, truth, degraded }) {
       }
     }
 
-    const bname = TICKET_BRANCH(num);
+    const bname = TICKET_BRANCH(num, branchPrefix);
     let branch;
     if (degraded) branch = truth.branchExists(bname) ? bname : '—';
     else if (touched || t.merges.length) {
@@ -715,6 +776,7 @@ function renderLedger({ slug, events, truth, recon, degraded }) {
 
 module.exports = {
   TICKET_BRANCH,
+  branchPrefixOf,
   closeBlockers,
   countTickets,
   finalEvidenceWarnings,
@@ -725,4 +787,5 @@ module.exports = {
   latestFinal,
   reconcile,
   renderLedger,
+  runEndSha,
 };

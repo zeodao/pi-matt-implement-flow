@@ -10,6 +10,20 @@ implementation history live in [`docs/adr/`](./docs/adr/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Reconciliation (`check`) stays green for a run whose feature directory holds out-of-set ticket
+  files: a ticket file that already existed at the run's baseline, or that appeared only after the
+  run ended, is reported as a warning instead of a drift diff. Files that appeared *during* the
+  run still count as drift ("mid-run ticket injection"), and an active run stays fail-closed.
+  Unrecorded-merge scanning likewise stops at the run's own window — the last fact recorded
+  before `close` — so a late seal cannot pull a later run's merges into this run's ledger.
+- Sealing (`close`) no longer fails on tickets outside the run's frozen ticket set. A feature
+  directory may hold a sibling run's delivered tickets or an out-of-set ticket (e.g. a deferred
+  `needs-triage` one); requiring a `merge` event for those could never be satisfied, because the
+  same frozen boundary refuses to dispatch them. `closeBlockers` now checks only tickets inside
+  `--tickets`; runs without a frozen set keep the previous all-tickets behaviour.
+
 ### Changed
 
 - The audit report glossary separates run continuation (续跑) from a subagent's retained-context
@@ -32,6 +46,15 @@ implementation history live in [`docs/adr/`](./docs/adr/).
   Command and test-gate timeouts, concurrency limits, and cancellation are unchanged. A longer
   deadline does not guarantee any single task fits, and total runtime and cost remain unbounded. (#26)
   (Design: [ADR-0010](./docs/adr/0010-configurable-subagent-run-deadline.md).)
+
+### Fixed
+
+- Two flows running at the same time in one repository no longer take over each other's ticket
+  branches. Previously both runs reused the branch names `ticket-01`, `ticket-02`, … and a merge in
+  one run could silently pull in the other run's commits; each run now names its ticket branches
+  under its own prefix. Runs started before this change and runs that do not set a prefix keep the
+  previous branch names, so nothing already in flight has to change.
+  (Design: [ADR-0011](./docs/adr/0011-run-scoped-ticket-branches.md).)
 
 ## [0.4.0] - 2026-10-08
 
